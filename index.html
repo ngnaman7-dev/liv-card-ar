@@ -3,17 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Card AR Test</title>
+<title>LIV Excitation Light AR</title>
+<script>
+(function () {
+  var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var arQL = (function () { try { return document.createElement('a').relList.supports('ar'); } catch (e) { return false; } })();
+  window.__ql = ios && arQL && location.hash !== '#web' && location.hash !== '#card';
+  if (!window.__ql) return;
+  var seen = false; try { seen = sessionStorage.getItem('qlOpened') === '1'; sessionStorage.setItem('qlOpened', '1'); } catch (e) {}
+  if (!seen) location.href = 'LIV-AR.usdz';   // Safari hands .usdz straight to Apple's AR viewer
+})();
+</script>
 <style>
 :root{--bg:#0f1115;--ink:#f3f1ec;--muted:#a4a7ae;--accent:#7cf0c8;--panel:#1a1d24}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-#setup,#boot{max-width:520px;margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 20px 40px}
+#setup,#boot,#ql{max-width:520px;margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 20px 40px}
 h1{font-size:34px;line-height:1.1;letter-spacing:-.02em;margin:8px 0 8px}
 p{color:var(--muted);margin:0 0 16px}
 ol{color:var(--muted);padding-left:20px;margin:0 0 20px}
 ol li{margin-bottom:6px}
+a.btn{text-decoration:none}
 .btn{display:block;width:100%;padding:16px;border:0;border-radius:14px;background:var(--accent);color:#0b1a14;font:600 17px system-ui,sans-serif;text-align:center;cursor:pointer;margin-top:12px}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid #3a3e48}
 .btn:disabled{opacity:.45}
@@ -42,6 +53,12 @@ input[type=file]{display:none}
 </style>
 </head>
 <body>
+<div id="ql" hidden>
+  <h1>LIV excitation light</h1>
+  <p>Point your camera at the QR sticker and the light appears above it.</p>
+  <a class="btn" id="qlLink" rel="ar" href="LIV-AR.usdz"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" style="display:none">View in AR</a>
+  <a class="btn ghost" href="#web" id="qlWeb">Use the browser version</a>
+</div>
 <div id="boot">
   <h1>LIV excitation light</h1>
   <p id="bootMsg">Starting the camera…</p>
@@ -212,7 +229,10 @@ $('start').onclick = () => launch('setup');
 $('bootStart').onclick = () => launch('boot');
 $('useCard').onclick = () => { $('boot').hidden = true; $('setup').hidden = false; };
 // Open straight into the camera unless the link asks for card setup (#card)
-if (location.hash === '#card') { $('boot').hidden = true; $('setup').hidden = false; } else launch('boot');
+if (location.hash === '#card') { $('boot').hidden = true; $('setup').hidden = false; }
+else if (window.__ql) { $('boot').hidden = true; $('ql').hidden = false; }
+else launch('boot');
+$('qlWeb').onclick = e => { e.preventDefault(); location.hash = '#web'; location.reload(); };
 $('stop').onclick = stopAR;
 
 let detachTouch = () => {};
