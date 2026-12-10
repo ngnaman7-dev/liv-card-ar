@@ -7,8 +7,9 @@
 <style>
 :root{--bg:#0f1115;--ink:#f3f1ec;--muted:#a4a7ae;--accent:#7cf0c8;--panel:#1a1d24}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-#setup{max-width:520px;margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 20px 40px}
+#setup,#boot{max-width:520px;margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 20px 40px}
 h1{font-size:34px;line-height:1.1;letter-spacing:-.02em;margin:8px 0 8px}
 p{color:var(--muted);margin:0 0 16px}
 ol{color:var(--muted);padding-left:20px;margin:0 0 20px}
@@ -38,9 +39,15 @@ input[type=file]{display:none}
 </style>
 </head>
 <body>
-<div id="setup">
-  <h1>LIV card AR test</h1>
-  <p>The camera recognises your printed card itself, so no QR code is needed.</p>
+<div id="boot">
+  <h1>LIV excitation light</h1>
+  <p id="bootMsg">Starting the camera…</p>
+  <button class="btn" id="bootStart" hidden>Start camera</button>
+  <button class="btn ghost" id="useCard">Track my whole card instead</button>
+</div>
+<div id="setup" hidden>
+  <h1>Track your whole card</h1>
+  <p>Photograph your card once and the light will float over the whole card instead of the QR sticker.</p>
   <ol>
     <li>Lay the card flat in good light.</li>
     <li>Take a photo straight down, with the card filling the frame. Crop out the table if you can.</li>
@@ -84,7 +91,8 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 const $ = id => document.getElementById(id);
-let targetUrl = null, cardImg = null, mind = null, userModel = null;
+let targetUrl = 'targets/sticker.mind', cardImg = null, mind = null, userModel = null;
+let targetKind = 'sticker', targetAspect = 1.85 / 1.5;   // the printed QR sticker is 1.5 × 1.85 in
 let lightMode = 'blink', spinY = 0, spinVel = 0, userScale = 1, flash = 0;
 const BEAM = 0x6a5cff;            // stand-in default colour
 // Common excitation wavelengths and an approximate display colour for each
@@ -97,9 +105,10 @@ $('mBlink').onclick = () => setMode('blink'); $('mOn').onclick = () => setMode('
 
 // Load the bundled LIV excitation light automatically
 $('modelStatus').textContent = 'Loading LIV excitation light…';
-loader.loadAsync('LIV-Excitation-Light.glb', ev => { if (ev.total) $('modelStatus').textContent = 'Loading LIV excitation light… ' + Math.round(ev.loaded / ev.total * 100) + '%'; })
+const modelReady = loader.loadAsync('LIV-Excitation-Light.glb', ev => { if (ev.total) $('modelStatus').textContent = 'Loading LIV excitation light… ' + Math.round(ev.loaded / ev.total * 100) + '%'; })
   .then(g => { if (!userModel) { userModel = g.scene; $('modelStatus').textContent = 'LIV excitation light loaded.'; } })
   .catch(() => { $('modelStatus').textContent = 'Bundled model not found, so the stand-in light will be used. You can load a .glb above.'; });
+const modelWait = Promise.race([modelReady, new Promise(r => setTimeout(r, 20000))]);
 
 $('model').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -154,7 +163,7 @@ async function onFile(e) {
     });
     const data = await compiler.exportData();
     if (targetUrl) URL.revokeObjectURL(targetUrl);
-    targetUrl = URL.createObjectURL(new Blob([data]));
+    targetUrl = URL.createObjectURL(new Blob([data])); targetKind = 'card'; targetAspect = cardImg.height / cardImg.width;
     $('status').textContent = 'Ready. Tap Start AR and point at your real card.';
     $('start').hidden = false;
   } catch (err) {
@@ -183,16 +192,23 @@ function loadImage(file) {
   });
 }
 
-$('start').onclick = async () => {
+async function launch(fromScreen) {
   $('ar').classList.add('on'); $('hud').classList.add('on'); $('hint').classList.add('on'); $('tip').classList.add('on');
-  $('setup').style.display = 'none';
-  try { await startAR(); }
+  $('hint').textContent = targetKind === 'sticker' ? 'Point at the QR sticker' : 'Point at your card';
+  $('boot').hidden = true; $('setup').hidden = true;
+  try { await modelWait; await startAR(); }
   catch (err) {
-    console.error(err);
-    stopAR();
-    $('status').textContent = 'Camera did not start: ' + (err.message || err) + '. Allow camera access and make sure the page is on https.';
+    console.error(err); stopAR();
+    const msg = 'The camera did not start (' + (err.message || err) + '). Allow camera access, then tap Start camera.';
+    if (fromScreen === 'setup') { $('setup').hidden = false; $('status').textContent = msg; }
+    else { $('boot').hidden = false; $('bootMsg').textContent = msg; $('bootStart').hidden = false; }
   }
-};
+}
+$('start').onclick = () => launch('setup');
+$('bootStart').onclick = () => launch('boot');
+$('useCard').onclick = () => { $('boot').hidden = true; $('setup').hidden = false; };
+// Open straight into the camera unless the link asks for card setup (#card)
+if (location.hash === '#card') { $('boot').hidden = true; $('setup').hidden = false; } else launch('boot');
 $('stop').onclick = stopAR;
 
 let detachTouch = () => {};
@@ -200,7 +216,8 @@ function stopAR() {
   if (mind) { mind.renderer.setAnimationLoop(null); mind.stop(); mind = null; }
   $('ar').innerHTML = '';
   $('ar').classList.remove('on'); $('hud').classList.remove('on'); $('hint').classList.remove('on'); $('tip').classList.remove('on'); detachTouch();
-  $('setup').style.display = '';
+  if (targetKind === 'card') $('setup').hidden = false;
+  else { $('boot').hidden = false; $('bootMsg').textContent = 'Camera stopped.'; $('bootStart').hidden = false; }
 }
 
 const clock = new THREE.Clock();
@@ -214,8 +231,8 @@ async function startAR() {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(0.5, 1, 2); scene.add(sun);
 
-  const aspect = cardImg.height / cardImg.width;   // MindAR target is 1 unit wide
-  const tex = new THREE.Texture(cardImg); tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
+  const aspect = targetAspect;                        // MindAR target is 1 unit wide
+  const K = targetKind === 'sticker' ? 1.8 : 1;       // the sticker is small, so scale the scene up to card size
   const anchor = mind.addAnchor(0);
   anchor.onTargetFound = () => $('hint').classList.remove('on');
   anchor.onTargetLost = () => $('hint').classList.add('on');
@@ -225,7 +242,7 @@ async function startAR() {
   anchor.group.add(glow);
 
   // The light, oriented so it hovers above the card and points down at it
-  const holder = new THREE.Group(); holder.rotation.x = Math.PI / 2 + 0.3; anchor.group.add(holder);  // +y points out of the card, tilted toward the viewer
+  const holder = new THREE.Group(); holder.scale.setScalar(K); holder.rotation.x = Math.PI / 2 + 0.3; anchor.group.add(holder);  // +y points out of the card, tilted toward the viewer
   let lamp, mats;
   if (userModel) {
     // Model stands upright with the lens on top: flip it so the lens faces down at the card
@@ -246,7 +263,7 @@ async function startAR() {
   holder.add(beam);
   // Pool of light on the card
   const pool = new THREE.Mesh(new THREE.CircleGeometry(0.45, 64), new THREE.MeshBasicMaterial({ color: BEAM, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
-  pool.position.z = 0.002; anchor.group.add(pool);
+  pool.position.z = 0.002; pool.scale.setScalar(K); anchor.group.add(pool);
   const spot = new THREE.PointLight(BEAM, 0, 2); spot.position.y = 0.15; holder.add(spot);
 
   // Touch: tap the light to toggle, one-finger drag to spin, two-finger pinch to resize
