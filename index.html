@@ -41,6 +41,13 @@ a.btn{text-decoration:none}
 #hud .chip{flex:1;padding:8px 4px;font-size:13px;border:2px solid transparent}
 #hud .chip.sel{border-color:#fff;outline:2px solid #000}
 #hud button.sel{background:#7cf0c8}
+#score{position:fixed;top:calc(max(16px,env(safe-area-inset-top)) + 56px);left:50%;transform:translateX(-50%);z-index:10;background:rgba(10,12,16,.72);color:#fff;padding:8px 14px;border-radius:999px;font:500 15px system-ui,sans-serif;white-space:nowrap}
+#score b{color:#7dff9c}
+#score.pop{animation:pop .5s}
+@keyframes pop{40%{transform:translateX(-50%) scale(1.15)}}
+#win{position:fixed;inset:0;z-index:15;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(5,20,10,.55)}
+.winCard{background:#0f1a14;border:1px solid #2f6b45;border-radius:18px;padding:24px;max-width:340px;text-align:center}
+.winBig{font:700 28px system-ui,sans-serif;color:#7dff9c;margin-bottom:8px}
 #tip{position:fixed;top:calc(max(16px,env(safe-area-inset-top)) + 28px);left:16px;right:16px;text-align:center;z-index:10;font-size:14px;color:#fff;text-shadow:0 1px 4px #000;display:none}
 #tip.on{display:block}
 #hud button{flex:1;padding:12px;border-radius:12px;border:0;font:600 15px system-ui,sans-serif;background:rgba(255,255,255,.9);color:#111}
@@ -89,10 +96,12 @@ input[type=file]{display:none}
 <div id="ar"></div>
 <button id="tapStart" hidden>Tap to start camera<small>Low Power Mode or your browser paused the camera. One tap starts it.</small></button>
 <div id="hint">Point at your card</div>
-<div id="tip">Tap to switch the light · drag to spin · pinch to resize</div>
+<div id="tip">Tap the light to pick it up</div>
+<div id="score" hidden><b id="scoreN">0</b> of <b id="scoreT">7</b> hidden spots found</div>
+<div id="win" hidden><div class="winCard"><div class="winBig">All spots found!</div><p>That's how the LIV excitation light reveals fluorescence the eye can't see.</p><button class="btn" id="again">Play again</button></div></div>
 <div id="hud">
   <div class="row" id="waves"></div>
-  <div class="row"><button id="mBlink" class="sel">Blink</button><button id="mOn">On</button><button id="mOff">Off</button><button id="stop">Done</button></div>
+  <div class="row"><button id="grab">Pick up</button><button id="mBlink" class="sel">Blink</button><button id="mOn">On</button><button id="mOff">Off</button></div>
 </div>
 
 <script type="importmap">
@@ -233,11 +242,10 @@ if (location.hash === '#card') { $('boot').hidden = true; $('setup').hidden = fa
 else if (window.__ql) { $('boot').hidden = true; $('ql').hidden = false; }
 else launch('boot');
 $('qlWeb').onclick = e => { e.preventDefault(); location.hash = '#web'; location.reload(); };
-$('stop').onclick = stopAR;
 
 let detachTouch = () => {};
 function stopAR() {
-  $('tapStart').hidden = true;
+  $('tapStart').hidden = true; $('score').hidden = true; $('win').hidden = true;
   if (mind) { mind.renderer.setAnimationLoop(null); mind.stop(); mind = null; }
   $('ar').innerHTML = '';
   $('ar').classList.remove('on'); $('hud').classList.remove('on'); $('hint').classList.remove('on'); $('tip').classList.remove('on'); detachTouch();
@@ -291,6 +299,69 @@ async function startAR() {
   pool.position.z = 0.002; pool.scale.setScalar(K); anchor.group.add(pool);
   const spot = new THREE.PointLight(BEAM, 0, 2); spot.position.y = 0.15; holder.add(spot);
 
+  // ---------- Game: pick up the light and sweep it to find hidden fluorescent spots ----------
+  if (!camera.parent) scene.add(camera);
+  let grabbed = false, grabT = 0;
+  // Hand-held copy of the light, lens pointing away from you, parked bottom-right of the screen
+  const hand = new THREE.Group(); hand.visible = false; camera.add(hand);
+  const handInner = userModel ? userModel.clone(true) : makeStandIn();
+  handInner.rotation.x = userModel ? Math.PI / 2 : -Math.PI / 2;      // lens -> +Z (lookAt direction)
+  handInner.updateMatrixWorld(true);
+  let hLens = null; handInner.traverse(o => { if (o.isMesh && /lens/i.test(o.material?.name || o.name)) hLens = o; });
+  const hAll = new THREE.Box3().setFromObject(handInner), hLc = (hLens ? new THREE.Box3().setFromObject(hLens) : hAll).getCenter(new THREE.Vector3());
+  handInner.position.sub(hLc);                                       // lens at the group origin
+  const handLen = hAll.getSize(new THREE.Vector3()).length();
+  const hLensR = hLens ? Math.max(...new THREE.Box3().setFromObject(hLens).getSize(new THREE.Vector3()).toArray()) / 2 : handLen * 0.12;
+  const handWrap = new THREE.Group(); handWrap.add(handInner); hand.add(handWrap);
+  const handMats = hLens ? glowMaterials(hLens) : glowMaterials(handInner);
+
+  // Beam from the hand-held lens to wherever you point, and the spot it makes
+  const hbGeo = new THREE.CylinderGeometry(1, 1, 1, 40, 1, true); hbGeo.translate(0, -0.5, 0);
+  const hbPos = hbGeo.attributes.position, hbBase = hbPos.array.slice();   // top ring (y = 0) is resized each frame to the lens size
+  const handBeam = new THREE.Mesh(hbGeo, new THREE.MeshBasicMaterial({ color: BEAM, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  handBeam.visible = false; scene.add(handBeam);
+  const R = 0.3;                                                     // spot radius, in sticker widths
+  const aimSpot = new THREE.Mesh(new THREE.CircleGeometry(R, 48), new THREE.MeshBasicMaterial({ color: BEAM, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  aimSpot.position.z = 0.004; aimSpot.visible = false; anchor.group.add(aimSpot);
+
+  // Fluorescent smudges: soft irregular green blobs drawn once on a canvas
+  function blobTexture(seed) {
+    const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+    let r = seed; const rnd = () => (r = r * 16807 % 2147483647) / 2147483647;
+    for (let i = 0; i < 6; i++) {
+      const x = 64 + (rnd() - .5) * 40, y = 64 + (rnd() - .5) * 40, rad = 14 + rnd() * 22;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad); gr.addColorStop(0, 'rgba(160,255,170,1)'); gr.addColorStop(.5, 'rgba(60,255,110,.8)'); gr.addColorStop(1, 'rgba(40,255,90,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill();
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }
+  // Spread around the sticker, over the card and just beyond it (sticker width = 1)
+  const DOTS = [[-0.95, 0.45], [0.9, 0.55], [-0.55, -0.75], [0.75, -0.6], [0.05, 0.95], [-1.25, -0.15], [1.25, 0.05]];
+  const dots = DOTS.map(([x, y], i) => {
+    const size = 0.16 + (i % 3) * 0.05;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: blobTexture(17 + i * 101), color: 0x5dff7a, transparent: true, opacity: 0, depthWrite: false })   // solid green reads on white cards too);
+    m.position.set(x, y, 0.006); m.rotation.z = i * 1.3; anchor.group.add(m);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 40), new THREE.MeshBasicMaterial({ color: 0x7dff9c, transparent: true, opacity: 0, depthWrite: false }));
+    ring.position.copy(m.position); ring.scale.setScalar(size * 0.6); anchor.group.add(ring);
+    return { m, ring, glow: 0, found: false, pulse: 0 };
+  });
+  $('scoreT').textContent = dots.length;
+  let foundN = 0;
+  const resetGame = () => { dots.forEach(d => { d.found = false; d.glow = 0; d.pulse = 0; }); foundN = 0; $('scoreN').textContent = 0; $('win').hidden = true; };
+  $('again').onclick = resetGame;
+  function setGrab(g) {
+    grabbed = g; grabT = clock.getElapsedTime();
+    hand.visible = g; handBeam.visible = g; aimSpot.visible = g;
+    holder.visible = !g; pool.visible = !g;
+    $('grab').textContent = g ? 'Put back' : 'Pick up'; $('grab').classList.toggle('sel', g);
+    $('score').hidden = !g;
+    $('tip').textContent = g ? 'Sweep the beam to find hidden green spots' : 'Tap the light to pick it up';
+    if (g) setMode('on');
+  }
+  $('grab').onclick = () => setGrab(!grabbed);
+  const inv = new THREE.Matrix4(), camW = new THREE.Vector3(), aheadW = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), hitL = new THREE.Vector3();
+  const lensW = new THREE.Vector3(), up = new THREE.Vector3(0, -1, 0), dir = new THREE.Vector3(), sc = new THREE.Vector3();
+
   // Touch: tap the light to toggle, one-finger drag to spin, two-finger pinch to resize
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), el = $('ar');
   if (mind.cssRenderer) mind.cssRenderer.domElement.style.pointerEvents = 'none';
@@ -303,7 +374,7 @@ async function startAR() {
     else { const dx = e.clientX - lastX; lastX = e.clientX; moved += Math.abs(dx); spinY += dx * 0.012; spinVel = dx * 0.012; } };
   const onUp = e => { pts.delete(e.pointerId);
     if (pts.size === 0 && downAt && moved < 8 && performance.now() - downAt.t < 400) {
-      setMode(lightMode === 'on' ? 'off' : 'on'); flash = 1;
+      if (!grabbed) setGrab(true); else { setMode(lightMode === 'on' ? 'off' : 'on'); flash = 1; }
     } if (pts.size === 0) downAt = null; };
   el.style.touchAction = 'none';
   el.addEventListener('pointerdown', onDown); el.addEventListener('pointermove', onMove);
@@ -343,6 +414,58 @@ async function startAR() {
     beam.material.color.copy(beamColor); pool.material.color.copy(beamColor); spot.color.copy(beamColor); glow.material.color.copy(beamColor);
     mats.forEach(m => { m.emissive.copy(beamColor); m.emissiveIntensity = m.userData.baseEm + 2.5 * level; });
     glow.material.opacity = 0.3 + 0.7 * level;
+
+    if (grabbed) {
+      // park the light bottom-right, a little in front of the camera, aimed at the screen centre
+      const D = 420, hh = D * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2), ww = hh * camera.aspect;
+      const k = Math.min(1, (t - grabT) / 0.5), e = 1 - Math.pow(1 - k, 3);   // swoop in
+      hand.position.set(ww * (0.8 - 0.25 * e), -hh * (1.2 - 0.75 * e), -D);   // ends above the buttons
+      handWrap.scale.setScalar((hh * 1.15) / handLen);
+      camera.updateMatrixWorld(true);
+      aheadW.set(0, 0, -D * 1.7).applyMatrix4(camera.matrixWorld);   // aim across the screen so you see the light's side
+      hand.lookAt(aheadW);
+      aheadW.set(0, 0, -D * 6).applyMatrix4(camera.matrixWorld);
+      handMats.forEach(m => { m.emissive.copy(beamColor); m.emissiveIntensity = m.userData.baseEm + 2.5 * level; });
+
+      // where the centre of the screen meets the card's plane
+      hand.getWorldPosition(lensW);
+      let hit = false;
+      if (anchor.group.visible) {
+        inv.copy(anchor.group.matrixWorld).invert();
+        camW.setFromMatrixPosition(camera.matrixWorld);
+        a.copy(camW).applyMatrix4(inv); b.copy(aheadW).applyMatrix4(inv);
+        if (Math.abs(b.z - a.z) > 1e-6) { const u = -a.z / (b.z - a.z); if (u > 0) { hitL.copy(a).lerp(b, u); hit = true; } }
+      }
+      aimSpot.visible = hit; aimSpot.position.set(hitL.x, hitL.y, 0.004);
+      aimSpot.material.color.copy(beamColor); aimSpot.material.opacity = 0.5 * level;
+      // beam from the lens to the spot (or straight ahead if the card is out of view)
+      const target = hit ? aimSpot.getWorldPosition(b) : aheadW;
+      dir.copy(target).sub(lensW); const len = dir.length(); dir.normalize();
+      anchor.group.matrixWorld.decompose(a, handBeam.quaternion, sc);
+      const rW = hit ? R * sc.x : hh * 0.3;
+      handBeam.position.copy(lensW); handBeam.quaternion.setFromUnitVectors(up, dir);
+      handBeam.scale.set(rW, len, rW);
+      const ratio = Math.min(1, (hLensR * handWrap.scale.x * 0.85) / rW);
+      for (let i = 0; i < hbPos.count; i++) if (Math.abs(hbBase[i * 3 + 1]) < 1e-6) { hbPos.array[i * 3] = hbBase[i * 3] * ratio; hbPos.array[i * 3 + 2] = hbBase[i * 3 + 2] * ratio; }
+      hbPos.needsUpdate = true;
+      handBeam.material.color.copy(beamColor); handBeam.material.opacity = 0.22 * level;
+
+      // fluorescence: green spots glow only inside the beam, and only for wavelengths that excite green
+      const excites = beamColor.getHex() !== WAVES[4][1];
+      for (const d of dots) {
+        const lit = hit && level > 0.5 && excites && Math.hypot(d.m.position.x - hitL.x, d.m.position.y - hitL.y) < R * 0.9;
+        d.glow += ((lit ? 1 : 0) - d.glow) * (lit ? 0.25 : 0.08);
+        d.m.material.opacity = d.glow;
+        if (lit && !d.found && d.glow > 0.6) {
+          d.found = true; d.pulse = 1; foundN++; $('scoreN').textContent = foundN;
+          $('score').classList.remove('pop'); void $('score').offsetWidth; $('score').classList.add('pop');
+          if (foundN === dots.length) setTimeout(() => { $('win').hidden = false; }, 700);
+        }
+        d.pulse *= 0.94; d.ring.material.opacity = d.found ? Math.max(0.35 * d.glow, d.pulse) : 0;
+        d.ring.scale.setScalar(d.m.geometry.parameters.width * (0.6 + (1 - d.pulse) * 0.3));
+      }
+      $('tip').textContent = !excites ? 'Nothing glows at 532 nm. Try a shorter one.' : (hit ? 'Sweep the beam to find hidden green spots' : 'Point at the card with the QR sticker');
+    } else dots.forEach(d => { d.m.material.opacity = 0; d.ring.material.opacity = 0; });
     renderer.render(scene, camera);
   });
 }
